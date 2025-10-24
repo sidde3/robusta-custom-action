@@ -1,15 +1,52 @@
 from robusta.api import *
+import requests
+import os
+import re
+
+REMEDIATE_AGENT_URL = os.getenv("REMEDIATE_AGENT_URL")
+
+REMEDIATION_GUIDES = {
+    "cpu-quota": "Increase CPU limits",
+    "memory-quota": "Increase memory limits",
+}
+
+def remediate_action(guide: str) -> str:
+    try:
+        response = requests.post(
+            f"{REMEDIATE_AGENT_URL}/query",
+            json={"query": guide},
+            timeout=600
+        )
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.Timeout:
+        return {"results": "Error: Request to REMEDIATE Agent timed out"}
+    except requests.exceptions.ConnectionError:
+        return {"results": f"Error: Could not connect to REMEDIATE Agent at {REMEDIATE_AGENT_URL}"}
+    except Exception as e:
+        return {"results": f"Error querying REMEDIATE Agent: {str(e)}"}
 
 @action
-def my_action(event: PodEvent):
-    # we have full access to the pod on which the alert fired
-    pod = event.get_pod()
+def ps_action(event: PodEvent):
+    namespace = event.metadata.namespace
     pod_name = pod.metadata.name
-    pod_logs = pod.get_logs()
-    pod_processes = pod.exec("ps aux")
+    pod = event.get_pod()
+    msg = event.message
+    remediation_guide = None
 
-    # this is how you send data to slack or other destinations
-    event.add_enrichment([
-        MarkdownBlock("*Oh no!* An alert occurred on " + pod_name),
-        FileBlock("crashing-pod.log", pod_logs)
-    ])
+    if "must specify limits.cpu" in msg:
+        remediation_guide = REMEDIATION_GUIDES["cpu-quota"] + " in " + namespace + " namespace"
+    elif "must specify limits.memory" in msg:   
+        remediation_guide = REMEDIATION_GUIDES["memory-quota"] + " in " + namespace + " namespace"
+    else:
+        remediation_guide = "No remediation guide found"
+    
+    callback_block = CallbackBlock(
+    choices={
+        "Run Remediation": CallbackChoice(
+            action=remediate_action, 
+            parameters={"remediation_guide": remediation_guide}  
+        )
+    })
+
+    event.add_enrichment([callback_block])
